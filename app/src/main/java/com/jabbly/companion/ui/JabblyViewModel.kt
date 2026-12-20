@@ -1,12 +1,16 @@
 package com.jabbly.companion.ui
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jabbly.companion.data.AppUpdater
 import com.jabbly.companion.data.CharacterItem
 import com.jabbly.companion.data.ChatMessageItem
 import com.jabbly.companion.data.JabblyRepository
 import com.jabbly.companion.data.JabblyUser
 import com.jabbly.companion.data.SessionItem
+import com.jabbly.companion.data.UpdateInfo
+import com.jabbly.companion.data.UpdateState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -57,6 +61,12 @@ class JabblyViewModel(
 
     private val _inviteLookupMessage = MutableStateFlow<String?>(null)
     val inviteLookupMessage: StateFlow<String?> = _inviteLookupMessage.asStateFlow()
+
+    private val _updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
+    val updateState: StateFlow<UpdateState> = _updateState.asStateFlow()
+
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
 
     fun selectRoom(roomId: String) {
         _selectedRoom.value = roomId
@@ -124,5 +134,51 @@ class JabblyViewModel(
         val detail = "[${rolls.joinToString(", ")}]$modText"
         val entry = DiceRollEntry(System.nanoTime(), title, detail, total)
         _diceHistory.value = listOf(entry) + _diceHistory.value.take(24)
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_updateState.value is UpdateState.Checking || _updateState.value is UpdateState.Downloading) return
+        viewModelScope.launch {
+            if (!silent) {
+                _showUpdateDialog.value = true
+            }
+            _updateState.value = UpdateState.Checking
+            val result = AppUpdater.checkForUpdate()
+            _updateState.value = result
+            if (silent && result is UpdateState.Available) {
+                _showUpdateDialog.value = true
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: Context, info: UpdateInfo) {
+        if (_updateState.value is UpdateState.Downloading) return
+        viewModelScope.launch {
+            _showUpdateDialog.value = true
+            _updateState.value = UpdateState.Downloading(info, 0f)
+            try {
+                val apkFile = AppUpdater.downloadApk(context, info) { progress ->
+                    _updateState.value = UpdateState.Downloading(info, progress)
+                }
+                _updateState.value = UpdateState.ReadyToInstall(info, apkFile)
+                if (AppUpdater.canInstallPackages(context)) {
+                    AppUpdater.installApk(context, apkFile)
+                }
+            } catch (e: Exception) {
+                _updateState.value = UpdateState.Error(e.message ?: "Download failed.")
+            }
+        }
+    }
+
+    fun installDownloadedUpdate(context: Context, apkFile: java.io.File) {
+        if (!AppUpdater.canInstallPackages(context)) {
+            AppUpdater.openUnknownSourcesSettings(context)
+        } else {
+            AppUpdater.installApk(context, apkFile)
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _showUpdateDialog.value = false
     }
 }

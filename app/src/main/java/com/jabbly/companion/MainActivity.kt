@@ -8,17 +8,28 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -29,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,6 +53,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.jabbly.companion.data.AppUpdater
+import com.jabbly.companion.data.UpdateState
 import com.jabbly.companion.ui.JabblyViewModel
 import com.jabbly.companion.ui.screens.CharactersScreen
 import com.jabbly.companion.ui.screens.ChatScreen
@@ -74,6 +88,12 @@ fun JabblyCompanionApp(vm: JabblyViewModel = viewModel()) {
     val authError by vm.authError.collectAsState()
     val authLoading by vm.authLoading.collectAsState()
     val inviteMessage by vm.inviteLookupMessage.collectAsState()
+    val updateState by vm.updateState.collectAsState()
+    val showUpdateDialog by vm.showUpdateDialog.collectAsState()
+
+    LaunchedEffect(Unit) {
+        vm.checkForUpdates(silent = true)
+    }
 
     val tabs = remember {
         listOf(
@@ -95,6 +115,17 @@ fun JabblyCompanionApp(vm: JabblyViewModel = viewModel()) {
                     containerColor = MaterialTheme.colorScheme.surface,
                 ),
                 actions = {
+                    val hasUpdate = updateState is UpdateState.Available || updateState is UpdateState.ReadyToInstall
+                    IconButton(onClick = { vm.checkForUpdates(silent = false) }) {
+                        BadgedBox(
+                            badge = { if (hasUpdate) Badge() },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SystemUpdate,
+                                contentDescription = "Check for updates",
+                            )
+                        }
+                    }
                     if (user.isGuest) {
                         TextButton(onClick = { showSignInDialog = true }) {
                             Text("Sign In")
@@ -211,5 +242,122 @@ fun JabblyCompanionApp(vm: JabblyViewModel = viewModel()) {
                 }
             },
         )
+    }
+
+    if (showUpdateDialog) {
+        when (val state = updateState) {
+            is UpdateState.Idle -> {}
+            is UpdateState.Checking -> {
+                AlertDialog(
+                    onDismissRequest = { vm.dismissUpdateDialog() },
+                    title = { Text("Checking for updates…") },
+                    text = { CircularProgressIndicator() },
+                    confirmButton = {
+                        TextButton(onClick = { vm.dismissUpdateDialog() }) { Text("Close") }
+                    },
+                )
+            }
+            is UpdateState.UpToDate -> {
+                AlertDialog(
+                    onDismissRequest = { vm.dismissUpdateDialog() },
+                    title = { Text("You're up to date") },
+                    text = { Text("Jabbly Companion v${state.currentVersion} is the latest version.") },
+                    confirmButton = {
+                        Button(onClick = { vm.dismissUpdateDialog() }) { Text("OK") }
+                    },
+                )
+            }
+            is UpdateState.Available -> {
+                AlertDialog(
+                    onDismissRequest = { vm.dismissUpdateDialog() },
+                    title = { Text("Update available: v${state.info.versionName}") },
+                    text = {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "Installed: v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(state.info.changelog, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    },
+                    confirmButton = {
+                        if (state.info.apkDownloadUrl != null) {
+                            Button(onClick = { vm.downloadAndInstallUpdate(context, state.info) }) {
+                                Text("Download & Install")
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(state.info.htmlUrl)))
+                                    vm.dismissUpdateDialog()
+                                },
+                            ) {
+                                Text("View Release")
+                            }
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { vm.dismissUpdateDialog() }) { Text("Later") }
+                    },
+                )
+            }
+            is UpdateState.Downloading -> {
+                AlertDialog(
+                    onDismissRequest = {},
+                    title = { Text("Downloading v${state.info.versionName}…") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LinearProgressIndicator(
+                                progress = { state.progress },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text("${(state.progress * 100).toInt()}%")
+                        }
+                    },
+                    confirmButton = {},
+                )
+            }
+            is UpdateState.ReadyToInstall -> {
+                val needsPermission = !AppUpdater.canInstallPackages(context)
+                AlertDialog(
+                    onDismissRequest = { vm.dismissUpdateDialog() },
+                    title = { Text("Ready to install v${state.info.versionName}") },
+                    text = {
+                        Text(
+                            if (needsPermission) {
+                                "Allow Jabbly Companion to install unknown apps in Settings, then tap Install."
+                            } else {
+                                "Download complete. Tap Install to update Jabbly Companion."
+                            },
+                        )
+                    },
+                    confirmButton = {
+                        Button(onClick = { vm.installDownloadedUpdate(context, state.apkFile) }) {
+                            Text(if (needsPermission) "Open Settings" else "Install")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { vm.dismissUpdateDialog() }) { Text("Later") }
+                    },
+                )
+            }
+            is UpdateState.Error -> {
+                AlertDialog(
+                    onDismissRequest = { vm.dismissUpdateDialog() },
+                    title = { Text("Update check") },
+                    text = { Text(state.message) },
+                    confirmButton = {
+                        Button(onClick = { vm.dismissUpdateDialog() }) { Text("OK") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { vm.checkForUpdates(silent = false) }) { Text("Retry") }
+                    },
+                )
+            }
+        }
     }
 }
